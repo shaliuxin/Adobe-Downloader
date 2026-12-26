@@ -26,15 +26,16 @@
 | 自定义下载 | 输入 Adobe 官方 SAP 代码（如 `PHSP`、`ILST`、`PPRO`、`AEFT`、`UAM`）+ 版本（`latest` 或具体版本）+ 安装语言，拉取该版本完整包清单后手动勾选要下载的包，再开始下载 |
 | 清理工具 | 扫描本机 Adobe 缓存/日志/临时目录候选，逐项勾选，删除走系统回收站（`SHFileOperationW` + `FOF_ALLOWUNDO`） |
 | 设置 | 左侧导航卡片（通用 / 下载与安装 / 界面语言 / 关于，每项带说明副标题与选中高亮条）+ 右侧内容卡片：通用＝API 版本与平台分段选择器、安装器检测状态卡、卸载命令；下载与安装＝存储位置（路径输入+浏览）、安装语言（复选框+下拉）、并发数滑块；界面语言＝双语言选择卡 + 提示框；关于＝品牌头卡、信息行与免责声明框；导航底部常驻安装器状态与「查看安装/卸载日志」入口 |
-| 安装进度 | 通过系统 UAC 启动 Adobe 官方 `Setup.exe --install=1 --driverXML=...` 并查看日志；也可调用 `AdobeUninstaller.exe --list/--products/--all` |
+| 安装进度 | 使用程序内置安装引擎（UAC 提权子进程）实时显示安装进度条、百分比与日志；也可调用 `AdobeUninstaller.exe --list/--products/--all` |
 
 ## 下载与安装流程（与上游一致的思路）
 
 1. 产品目录：`https://prod-rel-ffc-ccm.oobesaas.adobe.com/adobe-ffc-external/core/v6/products/all?channel=ccm&channel=sti&channel=nocc&platform=win64&payload=true&productType=Desktop&_type=xml`（v5/v4 同理），解析 `hdPackage` 的 `buildGuid`、依赖 `sapCode/baseVersion`、语言 `locales`、`isVersionDisabled` 等。
 2. 包清单：`https://cdn-ffc.oobesaas.adobe.com/core/v3/applications`（请求头带 `x-adobe-build-guid`），按版本号选包：核心包（core）全选，其它包仅选 `Condition` 含当前语言的包。
 3. 下载到 `<下载目录>\<SAP>_<版本>_<语言>\<SAP>\`：`.part` 文件支持 Range 断点续传、暂停/继续/取消、ZIP 完整性校验，并写入 `application.json`。
-4. 生成 `driver.xml`（按 Fectxd/Adobe-Package-Downloader 的模板，ADOBE 官方未公开该 XML 规范，属社区逆向结构，界面中有提示）后，可选调用
-   `C:\Program Files (x86)\Common Files\Adobe\Adobe Desktop Common\HDBox\Setup.exe --install=1 --driverXML="<driver.xml>"`（UAC 提权）。
+4. 生成 `driver.xml`（按 Fectxd/Adobe-Package-Downloader 的模板，ADOBE 官方未公开该 XML 规范，属社区逆向结构，界面中有提示）后，可选由**内置安装引擎**（`src/installer.rs`，UAC 提权子进程）直接安装：
+   解析 `driver.xml` 与各安装包的 `.pimx` 清单 → 解压 Zip-Lzma2 安装包 → 部署文件 → 写入注册表 → 设置权限 / 创建快捷方式 / 文件夹图标 → 运行包内附带程序（如 `PhotoshopPrefsManager.exe`）。
+   说明：新版 Adobe 官方 `HDBox\Setup.exe`（实测 6.10.0.252）对第三方 `--install=1 --driverXML=...` 调用会拒绝并记录 `FATAL: Adobe Setup is not Authorized`，因此不再调用官方 Setup.exe。
 
 ## 从源码构建
 
@@ -60,7 +61,8 @@ cargo build --release --offline
 | `src/model.rs` | 数据模型与持久化（Settings / DownloadTask / 产品与依赖解析 / 语言表） |
 | `src/api.rs` | Adobe 接口请求、目录与包清单缓存、断点续传下载（含暂停/取消）、图标下载、driver.xml 生成 |
 | `src/catalog.rs` | 目录 XML 解析（ccm/sti/nocc 频道、hdPackage、依赖、图标、语言规范化） |
-| `src/engine.rs` | 后台命令调度线程：抓目录、抓图标/包清单、下载任务、启动安装/卸载、清理 |
+| `src/engine.rs` | 后台命令调度线程：抓目录、抓图标/包清单、下载任务、调用内置安装引擎/卸载器、清理 |
+| `src/installer.rs` | 内置安装引擎：driver.xml / .pimx 解析、条件求值、Zip-Lzma2 解压部署、注册表/权限/快捷方式/文件夹图标/附带程序、UAC 提权子进程与进度日志 |
 | `src/i18n.rs` | 中英文界面文案 |
 | `src/cleanup.rs` | 清理候选扫描与回收站删除 |
 | `src/ui*.rs` | egui 各页面：首页网格、版本选择、下载管理、自定义下载、设置、清理工具、安装进度 |
@@ -77,7 +79,8 @@ cargo build --release --offline
   - 版本选择页：页头 + 筛选/搜索工具条卡片（分段筛选、固定占位的清空按钮、版本计数胶囊）；左列自绘版本行（单选圆点、版本号、完整版本、最新/已下载/已停用/依赖数徽章、展开箭头与详情）；右列详情卡片（产品图标标题、构建信息键值行、依赖胶囊、安装语言下拉（弹窗列表显示本地化语言名、当前选中置顶打勾）、保存位置、主按钮「下载 / 下载并安装」与参数提示）。实测筛选「各代最新」变为 4 条、搜索 13.1 正常输入并清空、展开依赖、语言切换为 English (US) 生效、从该页发起下载成功（任务完成后移除）。
   - 自定义下载：查询条件卡片（三个带标签输入框 + 获取包清单按钮 + 常用 SAP 快捷胶囊）、加载/空状态卡片、汇总胶囊行、工具栏（搜索 + 全选/取消全选）、可选中的安装包卡片列表、底部已选汇总与操作栏；实测 PHSP 拉取 37 个包（7.88 GB）、取消勾选后计数变化、搜索无结果提示、全选按钮文案切换。
   - 清理工具：操作条（扫描 + 全选 + 计数胶囊）、上次结果提示条、未扫描/无残留空状态、按类别分组的可勾选路径卡片、底部汇总与危险按钮、确认弹窗（移入回收站）；实测扫描发现 2 项、全选、确认弹窗弹出并取消（未实际删除）。
-  - 安装进度：日志工具条（复制/清空 + 安装器检测胶囊 + 日志行数）、终端风格日志框、卸载卡片（参数输入 + 快捷填入胶囊--list/--all/--products= + 官方参数说明）。实测快捷填入 `--all` 后卸载按钮启用（未点击执行）。
+  - 安装进度：状态卡（安装状态胶囊 + 内置安装引擎胶囊 + 百分比 + 进度条 + 当前步骤/结果）、日志工具条（复制/清空 + 日志行数）、终端风格日志框、卸载卡片（参数输入 + 快捷填入胶囊--list/--all/--products= + 官方参数说明）。勾选「下载并安装」的任务下载完成后会自动跳到该页显示内置安装引擎进度与日志。
+- 内置安装引擎验证（2026-12-26）：用合成测试包（Zip-Lzma2 压缩文件、目录/单文件资产、REG_SZ/REG_DWORD、快捷方式、条件 `[installLanguage]==zh_CN`）在本机跑通 `Adobe-Downloader.exe --install <目录>` 全流程，文件解压内容、嵌套目录、注册表值与桌面快捷方式均校验正确；对真实 PHSP 28.1 全部 37 个安装包的 9229 个文件头与 48 个资产源路径、29 条语言条件做了离线核验（全部为 `0x18` 字典字节 + 裸 LZMA2 流，资产源路径全部存在）；`lzma-rs` 实测解压真实 `Photoshop.exe`（59.7MB → 266.7MB，约 68MB/s）等文件成功。
   - 顺带修复：语言名大小写无关匹配（catalog 里 `de_de`/`zh_cn` 等小写代码此前直接显示原始代码）；输入框首字输入不再因清空按钮出现而偏移。
 - 标题栏图标与初始窗口尺寸（2026-12-26 第三轮）：修好窗口左上角图标（见上文 TIFF→PNG 说明），实测标题栏显示上游 CC 图标、exe 图标组可被系统 `LoadImageW` 加载；初始窗口由 1460×900 缩小为 1180×760 逻辑像素（在 2560×1440@125% 屏幕上窗口 1493×997 物理像素，约占屏宽 58%），并逐页复查了首页（5 列卡片）、版本选择（选中态 + 底部固定操作栏）、下载管理、自定义下载、清理工具、设置各分区在此尺寸下的排版。
 
@@ -85,7 +88,9 @@ cargo build --release --offline
 
 - 仅支持 Windows（win64 / winarm64 平台参数），未做 macOS 版。
 - 下载任务的暂停状态不跨重启：重启后任务记录仍在，但需要手动重新开始（与断点续传配合可复用已下载的 `.part`）。
-- `driver.xml` 的 `--driverXML` 安装方式沿用 Fectxd 项目的社区模板与参数，并非 Adobe 官方公开文档；若安装器行为有变化需按实际调整。
+- 安装由内置引擎完成，未写入 Windows「应用和功能」卸载登记项（ARP）；卸载仍需借助 `AdobeUninstaller.exe` 或手动删除目录。
+- 官方 `Setup.exe` 授权墙问题：新版（6.10+）会以 `Adobe Setup is not Authorized` 拒绝第三方 `--driverXML` 调用，故本工具不再使用官方 Setup.exe。
+- 新版 Photoshop（实测 2027 / 28.1）等 Adobe 应用启动时必须与 **Creative Cloud 桌面版**通信并登录有效订阅，否则报「无法完成请求，因为 Photoshop 无法与 Creative Cloud 桌面版通信」。内置引擎只负责部署文件，不安装 Creative Cloud 桌面版、不处理账号登录；安装成功后若未检测到 Creative Cloud 桌面版，安装进度页会给出提示与官方下载入口。
 - 产品图标与包清单依赖 Adobe 官方 CDN 可达。
 
 ## 出处

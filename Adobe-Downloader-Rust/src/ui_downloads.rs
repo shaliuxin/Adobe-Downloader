@@ -479,6 +479,7 @@ impl App {
                                             .engine
                                             .tx
                                             .send(Command::LaunchInstall { driver_xml: xml });
+                                        self.install.reset_for_new_install();
                                         self.page = Page::InstallProgress;
                                     }
                                 }

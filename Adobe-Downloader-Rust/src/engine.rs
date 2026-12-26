@@ -100,6 +100,16 @@ pub enum Event {
     Log {
         line: String,
     },
+    /// 内置安装引擎的进度（0.0~1.0）与当前步骤说明。
+    InstallProgress {
+        percent: f32,
+        message: String,
+    },
+    /// 内置安装引擎结束：成功或失败信息。
+    InstallDone {
+        ok: bool,
+        message: String,
+    },
     CleanupScanned {
         items: Vec<CleanupItem>,
     },
@@ -195,10 +205,12 @@ impl Engine {
                         run_download(req, cache, &ev, &tx);
                     }
                     Command::LaunchInstall { driver_xml } => {
-                        let (ok, msg) = launch_installer(&driver_xml);
-                        let _ = ev.send(Event::Log {
-                            line: format!("{}{}", if ok { "安装器已发起。" } else { "安装器启动失败。" }, msg),
-                        });
+                        // 内置安装引擎（替代被 Adobe 官方 Setup.exe 授权墙拒绝的 --driverXML 直连）
+                        let dir = std::path::Path::new(&driver_xml)
+                            .parent()
+                            .map(|p| p.to_path_buf())
+                            .unwrap_or_default();
+                        run_install_job(&dir, &ev);
                     }
                     Command::LaunchUninstall { args } => {
                         let (ok, msg) = launch_uninstaller(&args);
@@ -503,17 +515,8 @@ fn run_download(
         format_bytes(done_bytes)
     ));
 
-    let install_message = if req.install_after {
-        let (ok, msg) = launch_installer(&driver_path.to_string_lossy());
-        log(&format!(
-            "{}{}",
-            if ok { "安装器已发起。" } else { "安装器启动失败。" },
-            msg
-        ));
-        msg
-    } else {
-        String::new()
-    };
+    // 先上报下载完成（任务卡片变为“已完成”），若用户勾选了“下载后自动安装”，
+    // 紧接着在当前后台线程里执行内置安装引擎把进度/日志推给界面。
     progress(
         done_bytes,
         total_bytes.max(done_bytes),
@@ -527,8 +530,53 @@ fn run_download(
         "",
         &install_folder.to_string_lossy(),
         &driver_path.to_string_lossy(),
-        &install_message,
+        "",
     );
+    if req.install_after {
+        run_install_job(&install_folder, ev);
+    }
+}
+
+/// 调用内置安装引擎：通过 UAC 自提权子进程安装 `driver_dir` 下的产品，
+/// 把日志、进度、最终结果转成引擎事件发给界面。
+fn run_install_job(dir: &std::path::Path, ev: &mpsc::Sender<Event>) {
+    // 提权子进程以 System32 为工作目录启动，这里先转成绝对路径避免相对路径失效。
+    let dir_buf = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+    let dir = dir_buf.as_path();
+    let _ = ev.send(Event::Log {
+        line: format!("========== 开始安装：{} ==========", dir.display()),
+    });
+    let _ = ev.send(Event::InstallProgress {
+        percent: 0.0,
+        message: "等待管理员授权（请在 UAC 弹窗点击“是”）…".to_string(),
+    });
+    let ev_log = ev.clone();
+    let ev_prog = ev.clone();
+    let mut on_log = move |line: String| {
+        let _ = ev_log.send(Event::Log { line });
+    };
+    let mut on_progress = move |percent: f32, message: String| {
+        let _ = ev_prog.send(Event::InstallProgress { percent, message });
+    };
+    let result = crate::installer::run_elevated_install(dir, &mut on_log, &mut on_progress);
+    let (ok, message) = match result {
+        Ok(()) => (true, "安装完成".to_string()),
+        Err(e) => (false, e),
+    };
+    if ok {
+        let _ = ev.send(Event::InstallProgress {
+            percent: 1.0,
+            message: message.clone(),
+        });
+    }
+    let _ = ev.send(Event::Log {
+        line: format!(
+            "{}：{}",
+            if ok { "安装成功" } else { "安装失败" },
+            message
+        ),
+    });
+    let _ = ev.send(Event::InstallDone { ok, message });
 }
 
 #[cfg(windows)]
@@ -564,33 +612,8 @@ fn shell_execute(verb: &str, exe: &str, args: &str, dir: &str) -> Result<i32, St
     Ok(rc as usize as i32)
 }
 
-pub fn launch_installer(driver_xml: &str) -> (bool, String) {
-    let cmd = format!("\"{}\" --install=1 --driverXML=\"{}\"", SETUP_EXE, driver_xml);
-    #[cfg(windows)]
-    {
-        if !std::path::Path::new(SETUP_EXE).is_file() {
-            return (
-                false,
-                format!("未找到 Adobe 官方安装器。请安装 Creative Cloud 后手动运行：{}", cmd),
-            );
-        }
-        let dir = std::path::Path::new(SETUP_EXE)
-            .parent()
-            .unwrap_or(std::path::Path::new("."))
-            .to_string_lossy()
-            .to_string();
-        let args = format!("--install=1 --driverXML=\"{}\"", driver_xml);
-        match shell_execute("runas", SETUP_EXE, &args, &dir) {
-            Ok(rc) if rc > 32 => return (true, format!("已请求管理员权限：{}", cmd)),
-            Ok(rc) => return (false, format!("ShellExecuteW 返回 {}；手动命令：{}", rc, cmd)),
-            Err(e) => return (false, format!("{}；手动命令：{}", e, cmd)),
-        }
-    }
-    #[cfg(not(windows))]
-    {
-        (false, cmd)
-    }
-}
+// 说明：Adobe 官方 Setup.exe 6.10 起对第三方 --driverXML 调用返回
+// “Adobe Setup is not Authorized”，因此安装改用 src/installer.rs 内置安装引擎。
 
 pub fn launch_uninstaller(args: &str) -> (bool, String) {
     let cmd = format!("\"{}\" {}", UNINSTALLER_EXE, args);

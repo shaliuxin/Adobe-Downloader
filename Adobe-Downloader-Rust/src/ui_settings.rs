@@ -1,4 +1,4 @@
-use crate::engine::{Command, SETUP_EXE, UNINSTALLER_EXE};
+use crate::engine::{Command, UNINSTALLER_EXE};
 use crate::model::{language_display, APP_NAME, APP_VERSION, GITHUB_URL, SUPPORTED_LANGUAGES};
 use crate::ui::{
     card_frame, danger_button, page_header, segmented, soft_button, App, Page, C_ACCENT_SOFT,
@@ -246,7 +246,8 @@ impl App {
         ];
         let mut chosen: Option<usize> = None;
         let mut goto_log = false;
-        let setup_ok = std::path::Path::new(SETUP_EXE).is_file();
+        // 安装改由程序内置安装引擎完成，不再依赖 Adobe 官方 Setup.exe（其授权墙会拒绝第三方调用）。
+        let setup_ok = true;
 
         ui.horizontal_top(|ui| {
             // ---------- 左侧导航 ----------
@@ -381,15 +382,15 @@ impl App {
 
         divider(ui);
 
-        // Adobe 官方安装器状态
+        // 内置安装引擎状态
         let inst_title = self.tr("install_progress");
-        let found = std::path::Path::new(SETUP_EXE).is_file();
+        let found = true;
         sub_title(
             ui,
             &inst_title,
             &self.bi(
-                "安装 Adobe 软件需本机已安装 Adobe Creative Cloud 桌面组件",
-                "Installing Adobe apps requires the Adobe Creative Cloud desktop components",
+                "由程序内置安装引擎完成安装，无需 Creative Cloud 桌面组件（需管理员权限）",
+                "Installed by the built-in engine; no Creative Cloud desktop components needed (admin required)",
             ),
         );
         egui::Frame::default()
@@ -419,23 +420,15 @@ impl App {
                 ui.add_space(5.0);
                 ui.add(
                     egui::Label::new(
-                        egui::RichText::new(SETUP_EXE)
-                            .monospace()
-                            .size(11.5)
-                            .color(C_MUTED),
+                        egui::RichText::new(self.bi(
+                            "安装流程：读取 driver.xml → 解压各组件 Zip-Lzma2 安装包 → 部署文件 → 写入注册表 → 创建快捷方式 → 运行运行库等附带程序",
+                            "Flow: read driver.xml → extract Zip-Lzma2 packages → deploy files → write registry → create shortcuts → run bundled runtimes",
+                        ))
+                        .size(11.5)
+                        .color(C_MUTED),
                     )
-                    .truncate(),
+                    .wrap(),
                 );
-                if !found {
-                    ui.add_space(6.0);
-                    ui.hyperlink_to(
-                        self.bi(
-                            "前往 Adobe Creative Cloud 官方下载页面 →",
-                            "Get Adobe Creative Cloud desktop →",
-                        ),
-                        crate::model::ADOBE_CC_DOWNLOAD_PAGE,
-                    );
-                }
             });
         ui.add_space(16.0);
 

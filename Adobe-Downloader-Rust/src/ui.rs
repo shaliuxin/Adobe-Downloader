@@ -119,6 +119,29 @@ pub struct CleanupState {
 #[derive(Default)]
 pub struct InstallState {
     pub uninstall_args: String,
+    /// 内置安装引擎进度（0.0~1.0）。
+    pub percent: f32,
+    /// 当前安装步骤说明。
+    pub message: String,
+    /// 是否有安装任务正在进行。
+    pub active: bool,
+    /// 是否已得到最终结果（成功或失败）。
+    pub done: bool,
+    /// 最终结果是否成功（仅 done 为真时有意义）。
+    pub ok: bool,
+    /// 最终结果或错误说明。
+    pub summary: String,
+}
+
+impl InstallState {
+    pub fn reset_for_new_install(&mut self) {
+        self.percent = 0.0;
+        self.message = "准备安装…".to_string();
+        self.active = true;
+        self.done = false;
+        self.ok = false;
+        self.summary.clear();
+    }
 }
 
 pub struct App {
@@ -361,6 +384,7 @@ impl App {
                     driver_xml,
                     install_message,
                 } => {
+                    let mut auto_install = false;
                     if let Some(task) = self.tasks.iter_mut().find(|t| t.id == id) {
                         task.status = if ok {
                             TaskStatus::Completed
@@ -377,6 +401,7 @@ impl App {
                             error.clone()
                         };
                         task.speed = 0.0;
+                        auto_install = ok && task.install_after;
                     }
                     crate::model::save_tasks(&self.tasks);
                     if ok {
@@ -384,6 +409,35 @@ impl App {
                     } else {
                         self.notify(format!("任务失败：{}", error));
                     }
+                    // 勾选“下载后自动安装”的任务：下载完成立即跳到安装进度页，展示内置安装引擎的实时进度。
+                    if auto_install {
+                        self.install.reset_for_new_install();
+                        self.page = Page::InstallProgress;
+                        ctx.request_repaint();
+                    }
+                }
+                Event::InstallProgress { percent, message } => {
+                    self.install.percent = percent.clamp(0.0, 1.0);
+                    self.install.message = message;
+                    if !self.install.done {
+                        self.install.active = true;
+                    }
+                    ctx.request_repaint();
+                }
+                Event::InstallDone { ok, message } => {
+                    self.install.active = false;
+                    self.install.done = true;
+                    self.install.ok = ok;
+                    self.install.summary = message.clone();
+                    if ok {
+                        self.install.percent = 1.0;
+                        self.install.message = message.clone();
+                        self.notify(format!("安装完成：{}", message));
+                    } else {
+                        self.install.message = format!("安装失败：{}", message);
+                        self.notify(format!("安装失败：{}", message));
+                    }
+                    ctx.request_repaint();
                 }
                 Event::Log { line } => self.log(line),
                 Event::CleanupScanned { items } => {

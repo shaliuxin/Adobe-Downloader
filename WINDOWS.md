@@ -39,7 +39,9 @@
 
 ## 已知限制（与上游的差异）
 
-- 仅支持 Windows；安装器调用沿用 macOS 原版的 `Setup.exe --install=1 --driverXML="<driver.xml>"` 写法，界面和文档中均标注为「未验证」，实际安装结果以 Adobe 安装器为准。
+- 仅支持 Windows；**安装由程序内置安装引擎完成**（`Adobe-Downloader-Rust/src/installer.rs`，UAC 提权子进程，解析 `driver.xml` / `.pimx` 清单、解压 Zip-Lzma2、部署文件、写注册表、建快捷方式并运行附带程序）。新版 Adobe 官方 `HDBox\Setup.exe`（实测 6.10.0.252）会以 `Adobe Setup is not Authorized` 拒绝第三方 `--driverXML` 调用，因此不再调用官方 Setup.exe。
+- 内置安装引擎未写入 Windows「应用和功能」卸载登记（ARP），卸载需使用 `AdobeUninstaller.exe` 或手动删除安装目录。
+- 新版 Adobe 应用（实测 Photoshop 2027 / 28.1）启动需要 **Creative Cloud 桌面版**在运行且已登录有效订阅，否则报「无法完成请求，因为 Photoshop 无法与 Creative Cloud 桌面版通信」。内置引擎只部署文件，不安装 Creative Cloud 桌面版、不处理登录；未检测到 CC 桌面版时安装进度页会显示提示与官方下载链接。
 - 卸载命令（`AdobeUninstaller.exe --list / --products=... / --all`）来自 Adobe 官方文档，界面提供命令生成与快捷参数，未在发布验证中实际执行卸载。
 - 下载任务不会跨重启自动续传；重启后任务记录仍在，重新开始可复用已有 `.part` 继续断点续传。
 

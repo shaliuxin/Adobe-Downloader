@@ -1,9 +1,9 @@
 use crate::cleanup::CleanupItem;
-use crate::engine::{Command, SETUP_EXE};
+use crate::engine::Command;
 use crate::model::format_bytes;
 use crate::ui::{
-    accent_button, block_title, card_frame, check_box, chip_button, danger_button, notice_box,
-    page_header, pill, soft_button, text_field, tint_bg, App, Page, C_ACCENT_SOFT,
+    accent_button, block_title, card_frame, check_box, chip_button, danger_button, draw_progress,
+    notice_box, page_header, pill, soft_button, text_field, tint_bg, App, Page, C_ACCENT_SOFT,
     C_AMBER, C_CARD, C_GREEN, C_MUTED, C_RED, C_STROKE, C_TEXT,
 };
 use eframe::egui;
@@ -419,8 +419,8 @@ impl App {
         let back = self.bi("返回首页", "Home");
         let title = self.tr("install_progress");
         let subtitle = self.bi(
-            "查看安装器与卸载器的输出日志，并调用 Adobe 官方卸载器管理已安装产品",
-            "Read installer / uninstaller output and manage installed Adobe apps with the official uninstaller",
+            "内置安装引擎的实时进度与日志，并可调用 Adobe 官方卸载器管理已安装产品",
+            "Live progress and logs of the built-in install engine, plus the official Adobe uninstaller",
         );
         if page_header(ui, &back, &title, &subtitle) {
             self.page = Page::Home;
@@ -428,17 +428,153 @@ impl App {
         }
 
         let ctx = ui.ctx().clone();
-        let setup_ok = std::path::Path::new(SETUP_EXE).is_file();
         let lines_count = self.logs.len();
         let logs_meta = self.bi(
             &format!("{} 行日志", lines_count),
             &format!("{} log lines", lines_count),
         );
-        let setup_text = if setup_ok {
-            self.tr("setup_found")
+
+        // ---------- 安装状态卡（内置安装引擎进度） ----------
+        let active = self.install.active;
+        let done = self.install.done;
+        let ok = self.install.ok;
+        let percent = self.install.percent.clamp(0.0, 1.0);
+        let status_msg = if self.install.message.is_empty() {
+            self.bi(
+                "暂无安装任务：在下载页对已完成的任务点击“安装”，或勾选“下载后自动安装”",
+                "No install job yet: click Install on a completed task, or tick install-after-download",
+            )
         } else {
-            self.tr("setup_missing")
+            self.install.message.clone()
         };
+        let summary = self.install.summary.clone();
+        let engine_pill = self.bi("内置安装引擎", "Built-in install engine");
+        let st_title = self.bi("安装状态", "Install status");
+        let st_desc = self.bi(
+            "由程序内置引擎部署文件、写入注册表并创建快捷方式，安装过程中会弹出系统 UAC 授权",
+            "The built-in engine deploys files, writes registry entries and creates shortcuts; Windows UAC will prompt",
+        );
+        let state_pill = if active {
+            self.bi("安装中", "Installing")
+        } else if done && ok {
+            self.bi("安装成功", "Installed")
+        } else if done && !ok {
+            self.bi("安装失败", "Failed")
+        } else {
+            self.bi("空闲", "Idle")
+        };
+        let state_col = if active {
+            C_ACCENT_SOFT
+        } else if done && ok {
+            C_GREEN
+        } else if done && !ok {
+            C_RED
+        } else {
+            C_MUTED
+        };
+        card_frame()
+            .inner_margin(egui::Margin::same(18))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                block_title(ui, &st_title, &st_desc);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    pill(
+                        ui,
+                        &format!("● {}", state_pill),
+                        state_col,
+                        tint_bg(state_col),
+                    );
+                    pill(ui, &engine_pill, C_ACCENT_SOFT, tint_bg(C_ACCENT_SOFT));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(
+                            egui::RichText::new(format!("{:.1}%", percent * 100.0))
+                                .strong()
+                                .size(13.0)
+                                .color(C_TEXT),
+                        );
+                    });
+                });
+                ui.add_space(10.0);
+                let bar_col = if done && !ok {
+                    C_RED
+                } else if done && ok {
+                    C_GREEN
+                } else {
+                    C_ACCENT_SOFT
+                };
+                draw_progress(ui, percent, bar_col, 10.0);
+                ui.add_space(8.0);
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(&status_msg).size(12.5).color(C_TEXT),
+                    )
+                    .wrap(),
+                );
+                if done && !ok && !summary.is_empty() {
+                    ui.add_space(4.0);
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(format!("详情：{}", summary))
+                                .size(12.0)
+                                .color(C_MUTED),
+                        )
+                        .wrap(),
+                    );
+                }
+            });
+        ui.add_space(10.0);
+
+        // ---------- Creative Cloud 桌面版依赖提示 ----------
+        if done && ok && !cc_desktop_installed() {
+            let cc_title = self.bi(
+                "未检测到 Creative Cloud 桌面版",
+                "Creative Cloud desktop app not detected",
+            );
+            let cc_desc = self.bi(
+                "新版 Photoshop 等 Adobe 应用启动时必须与 Creative Cloud 桌面版通信，并登录有效订阅，否则会提示“无法与 Creative Cloud 桌面版通信”。内置引擎只负责部署文件，不会安装 Creative Cloud 桌面版，也不处理账号登录；请先安装并登录 Creative Cloud 桌面版再启动应用。",
+                "Recent Adobe apps such as Photoshop require the Creative Cloud desktop app to be running and signed in with an active subscription, otherwise they fail with “cannot communicate with the Creative Cloud desktop application”. The built-in engine only deploys files; install and sign in to Creative Cloud before launching the app.",
+            );
+            egui::Frame::default()
+                .fill(egui::Color32::from_rgb(52, 44, 28))
+                .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(120, 96, 40)))
+                .corner_radius(10.0)
+                .inner_margin(egui::Margin::symmetric(14, 11))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new("!")
+                                .strong()
+                                .size(13.0)
+                                .color(C_AMBER),
+                        );
+                        ui.add_space(2.0);
+                        ui.label(
+                            egui::RichText::new(&cc_title)
+                                .strong()
+                                .size(12.5)
+                                .color(C_AMBER),
+                        );
+                    });
+                    ui.add_space(4.0);
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(&cc_desc).size(12.0).color(C_TEXT),
+                        )
+                        .wrap(),
+                    );
+                    ui.add_space(4.0);
+                    ui.hyperlink_to(
+                        self.bi(
+                            "获取 Creative Cloud 桌面版 →",
+                            "Get Creative Cloud desktop →",
+                        ),
+                        crate::model::ADOBE_CC_DOWNLOAD_PAGE,
+                    );
+                });
+            ui.add_space(10.0);
+        }
 
         // ---------- 日志工具条 ----------
         let copy_label = self.tr("copy_log");
@@ -459,13 +595,6 @@ impl App {
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
-                        let col = if setup_ok { C_GREEN } else { C_RED };
-                        pill(
-                            ui,
-                            &format!("● {}", setup_text),
-                            col,
-                            tint_bg(col),
-                        );
                         pill(
                             ui,
                             &logs_meta,
@@ -579,4 +708,16 @@ impl App {
             let _ = self.engine.tx.send(Command::LaunchUninstall { args });
         }
     }
+}
+
+/// 检测本机是否安装了 Adobe Creative Cloud 桌面版。
+fn cc_desktop_installed() -> bool {
+    [
+        r"C:\Program Files\Adobe\Adobe Creative Cloud\ACC\Creative Cloud.exe",
+        r"C:\Program Files\Adobe\Adobe Creative Cloud\Creative Cloud.exe",
+        r"C:\Program Files (x86)\Adobe\Adobe Creative Cloud\ACC\Creative Cloud.exe",
+        r"C:\Program Files (x86)\Adobe\Adobe Creative Cloud\Creative Cloud.exe",
+    ]
+    .iter()
+    .any(|p| std::path::Path::new(p).is_file())
 }

@@ -6,6 +6,7 @@ mod catalog;
 mod cleanup;
 mod engine;
 mod i18n;
+mod installer;
 mod model;
 mod ui;
 mod ui_custom;
@@ -18,6 +19,21 @@ mod ui_version;
 use eframe::egui;
 
 fn main() -> eframe::Result<()> {
+    // 提权子进程入口：`Adobe-Downloader.exe --install <安装包目录>`。
+    // UAC 提权后由同一 exe 以管理员身份执行内置安装引擎，安装完成后进程退出，不再启动 GUI。
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(pos) = args.iter().position(|a| a == "--install") {
+        let dir = args
+            .get(pos + 1)
+            .map(std::path::PathBuf::from)
+            .unwrap_or_default();
+        if dir.as_os_str().is_empty() {
+            std::process::exit(2);
+        }
+        let code = installer::run_installer_cli(&dir);
+        std::process::exit(code);
+    }
+
     // 把 panic 信息落盘到数据目录 crash.log，便于排查 GUI 闪退（release 下黑窗不可见）。
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
