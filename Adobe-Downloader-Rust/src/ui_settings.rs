@@ -694,7 +694,7 @@ impl App {
         info_row(
             ui,
             &self.bi("上游界面参考", "Upstream UI reference"),
-            "X1a0He/Adobe-Downloader (GPLv3)",
+            "shaliuxin/Adobe-Downloader (GPLv3)",
         );
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new(self.bi("项目主页", "Project")).size(12.5).color(C_MUTED));

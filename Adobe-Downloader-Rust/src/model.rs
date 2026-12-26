@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 pub const APP_NAME: &str = "Adobe Downloader";
 pub const APP_VERSION: &str = "3.2.0";
-pub const GITHUB_URL: &str = "https://github.com/X1a0He/Adobe-Downloader";
+pub const GITHUB_URL: &str = "https://github.com/shaliuxin/Adobe-Downloader";
 pub const ADOBE_CC_DOWNLOAD_PAGE: &str =
     "https://helpx.adobe.com/cn/download-install/apps/download-install-apps/creative-cloud-apps/download-creative-cloud-desktop-app-using-direct-links.html";
 pub const SETUP_EXE_PATH: &str =
