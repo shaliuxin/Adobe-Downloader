@@ -657,11 +657,76 @@ impl App {
             });
         ui.add_space(14.0);
 
+        // ---------- 内置卸载（按已下载的安装包反向清理） ----------
+        let installed: Vec<(String, String)> = self
+            .tasks
+            .iter()
+            .filter(|t| {
+                t.status == crate::model::TaskStatus::Completed
+                    && !t.install_folder.is_empty()
+                    && std::path::Path::new(&t.install_folder)
+                        .join("driver.xml")
+                        .is_file()
+            })
+            .map(|t| {
+                (
+                    format!("{} {}", t.display_name, t.version),
+                    t.install_folder.clone(),
+                )
+            })
+            .collect();
+        let mut builtin_uninstall: Option<String> = None;
+        if !installed.is_empty() {
+            let b_title = self.bi(
+                "内置卸载（已下载的安装包）",
+                "Built-in uninstall (downloaded packages)",
+            );
+            let b_desc = self.bi(
+                "不依赖 AdobeUninstaller.exe：按安装包清单反向删除已部署的文件、注册表值与快捷方式（会弹出系统 UAC 授权）",
+                "No AdobeUninstaller.exe needed: removes deployed files, registry values and shortcuts using the package manifests (triggers UAC)",
+            );
+            let b_btn = self.bi("内置卸载", "Uninstall");
+            card_frame()
+                .inner_margin(egui::Margin::same(18))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    block_title(ui, &b_title, &b_desc);
+                    for (name, folder) in &installed {
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.label(
+                                    egui::RichText::new(name)
+                                        .strong()
+                                        .size(13.0)
+                                        .color(C_TEXT),
+                                );
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(folder).size(11.0).color(C_MUTED),
+                                    )
+                                    .truncate(),
+                                );
+                            });
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if danger_button(ui, &b_btn, true) {
+                                        builtin_uninstall = Some(folder.clone());
+                                    }
+                                },
+                            );
+                        });
+                        ui.add_space(6.0);
+                    }
+                });
+            ui.add_space(10.0);
+        }
+
         // ---------- 卸载 Adobe 产品 ----------
         let uni_title = self.bi("卸载 Adobe 产品", "Uninstall Adobe apps");
         let uni_desc = self.bi(
-            "填写参数后调用 Adobe 官方卸载器 AdobeUninstaller.exe（会弹出系统 UAC 授权）",
-            "Runs the official AdobeUninstaller.exe with your arguments (triggers a UAC prompt)",
+            "填写参数后调用 Adobe 官方卸载器 AdobeUninstaller.exe（企业工具，需从 Admin Console 下载；本机未找到时请用上方“内置卸载”）",
+            "Runs the official AdobeUninstaller.exe with your arguments (enterprise tool from Admin Console; use the built-in uninstall above if missing)",
         );
         let arg_hint = self.bi(
             "--products=PHSP#28.0 或 --all",
@@ -706,6 +771,15 @@ impl App {
         if run_uninstall {
             let args = self.install.uninstall_args.trim().to_string();
             let _ = self.engine.tx.send(Command::LaunchUninstall { args });
+        }
+        if let Some(folder) = builtin_uninstall {
+            self.install.reset_for_new_install();
+            self.install.message = "准备卸载…".to_string();
+            let _ = self
+                .engine
+                .tx
+                .send(Command::UninstallBuiltin { install_folder: folder });
+            self.page = Page::InstallProgress;
         }
     }
 }

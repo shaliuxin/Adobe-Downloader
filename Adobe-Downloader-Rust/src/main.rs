@@ -33,6 +33,18 @@ fn main() -> eframe::Result<()> {
         let code = installer::run_installer_cli(&dir);
         std::process::exit(code);
     }
+    // 提权子进程入口：`Adobe-Downloader.exe --uninstall <安装包目录>`（内置卸载引擎）。
+    if let Some(pos) = args.iter().position(|a| a == "--uninstall") {
+        let dir = args
+            .get(pos + 1)
+            .map(std::path::PathBuf::from)
+            .unwrap_or_default();
+        if dir.as_os_str().is_empty() {
+            std::process::exit(2);
+        }
+        let code = installer::run_uninstaller_cli(&dir);
+        std::process::exit(code);
+    }
 
     // 把 panic 信息落盘到数据目录 crash.log，便于排查 GUI 闪退（release 下黑窗不可见）。
     let default_hook = std::panic::take_hook();

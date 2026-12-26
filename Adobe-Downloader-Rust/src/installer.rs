@@ -108,9 +108,48 @@ pub fn run_installer_cli(driver_dir: &Path) -> i32 {
     }
 }
 
+/// 提权子进程入口：`Adobe-Downloader.exe --uninstall <安装包目录>`。
+pub fn run_uninstaller_cli(driver_dir: &Path) -> i32 {
+    let dir = driver_dir.to_path_buf();
+    let res = std::panic::catch_unwind(move || uninstall_driver_dir(&dir));
+    match res {
+        Ok(Ok(())) => {
+            write_result(driver_dir, "OK");
+            0
+        }
+        Ok(Err(e)) => {
+            write_result(driver_dir, &format!("ERR:{}", e.replace(['\r', '\n'], " ")));
+            1
+        }
+        Err(_) => {
+            write_result(driver_dir, "ERR:卸载进程发生内部错误");
+            1
+        }
+    }
+}
+
 /// 由普通权限的 UI 进程调用：通过 UAC 启动提权子进程安装，并轮询日志/进度。
 pub fn run_elevated_install(
     driver_dir: &Path,
+    on_log: &mut dyn FnMut(String),
+    on_progress: &mut dyn FnMut(f32, String),
+) -> Result<(), String> {
+    run_elevated_child(driver_dir, "--install", "安装", on_log, on_progress)
+}
+
+/// 由普通权限的 UI 进程调用：通过 UAC 启动提权子进程卸载，并轮询日志/进度。
+pub fn run_elevated_uninstall(
+    driver_dir: &Path,
+    on_log: &mut dyn FnMut(String),
+    on_progress: &mut dyn FnMut(f32, String),
+) -> Result<(), String> {
+    run_elevated_child(driver_dir, "--uninstall", "卸载", on_log, on_progress)
+}
+
+fn run_elevated_child(
+    driver_dir: &Path,
+    flag: &str,
+    action: &str,
     on_log: &mut dyn FnMut(String),
     on_progress: &mut dyn FnMut(f32, String),
 ) -> Result<(), String> {
@@ -119,8 +158,9 @@ pub fn run_elevated_install(
     let exe_s = exe.to_string_lossy().to_string();
     let ps_quote = |s: &str| s.replace('\'', "''");
     let script = format!(
-        "try {{ $p = Start-Process -FilePath '{}' -ArgumentList '--install','\"{}\"' -Verb RunAs -Wait -PassThru; exit $p.ExitCode }} catch {{ exit 1223 }}",
+        "try {{ $p = Start-Process -FilePath '{}' -ArgumentList '{}','\"{}\"' -Verb RunAs -Wait -PassThru; exit $p.ExitCode }} catch {{ exit 1223 }}",
         ps_quote(&exe_s),
+        flag,
         ps_quote(&dir_str)
     );
 
@@ -145,7 +185,7 @@ pub fn run_elevated_install(
         .stderr(Stdio::null())
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
-        .map_err(|e| format!("无法启动提权安装进程：{}", e))?;
+        .map_err(|e| format!("无法启动提权{}进程：{}", action, e))?;
 
     let mut emitted_lines = 0usize;
     let mut last_status: Option<InstallStatus> = None;
@@ -168,7 +208,7 @@ pub fn run_elevated_install(
             Ok(None) => {}
             Err(e) => {
                 let _ = child.kill();
-                return Err(format!("等待安装进程失败：{}", e));
+                return Err(format!("等待{}进程失败：{}", action, e));
             }
         }
         std::thread::sleep(Duration::from_millis(250));
@@ -194,10 +234,11 @@ pub fn run_elevated_install(
     }
     let code = exit_code.unwrap_or(-1);
     if code == 1223 {
-        return Err("已取消管理员授权（安装需要管理员权限）".to_string());
+        return Err(format!("已取消管理员授权（{}需要管理员权限）", action));
     }
     Err(format!(
-        "安装进程未正常结束（退出代码 {}），请查看日志 {}",
+        "{}进程未正常结束（退出代码 {}），请查看日志 {}",
+        action,
         code,
         log_path.display()
     ))
@@ -957,6 +998,15 @@ extern "system" {
     ) -> i32;
     fn RegCloseKey(hkey: Hkey) -> i32;
     fn RegDeleteTreeW(hkey: Hkey, sub_key: *const u16) -> i32;
+    fn RegOpenKeyExW(
+        hkey: Hkey,
+        sub_key: *const u16,
+        options: u32,
+        sam: u32,
+        result: *mut Hkey,
+    ) -> i32;
+    fn RegDeleteValueW(hkey: Hkey, value_name: *const u16) -> i32;
+    fn RegDeleteKeyW(hkey: Hkey, sub_key: *const u16) -> i32;
     fn SHGetFolderPathW(
         hwnd: *mut c_void,
         csidl: i32,
@@ -1128,64 +1178,7 @@ fn install_driver_dir(dir: &Path) -> Result<(), String> {
 
     let mut comps: Vec<DriverComponent> = driver.dependencies.clone();
     comps.push(driver.product.clone());
-
-    let mut plans: Vec<CompPlan> = Vec::new();
-    for comp in comps {
-        let esd = comp.esd_directory.trim();
-        let esd = esd.trim_start_matches("./").trim_start_matches(".\\");
-        let comp_dir = if esd.is_empty() {
-            dir.join(&comp.sap_code)
-        } else {
-            dir.join(esd)
-        };
-        if !comp_dir.is_dir() {
-            log.line(&format!(
-                "[警告] 跳过 {}：找不到目录 {}",
-                comp.sap_code,
-                comp_dir.display()
-            ));
-            continue;
-        }
-        let (install_dir_template, zip_lzma2) = read_application_json(&comp_dir);
-        let mut zip_files: Vec<PathBuf> = fs::read_dir(&comp_dir)
-            .map_err(|e| format!("读取目录失败 {}：{}", comp_dir.display(), e))?
-            .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| {
-                p.is_file()
-                    && p.extension()
-                        .map(|e| e.eq_ignore_ascii_case("zip"))
-                        .unwrap_or(false)
-            })
-            .collect();
-        zip_files.sort();
-        if zip_files.is_empty() {
-            log.line(&format!(
-                "[警告] 跳过 {}：{} 下没有 zip 安装包",
-                comp.sap_code,
-                comp_dir.display()
-            ));
-            continue;
-        }
-        log.line(&format!(
-            "组件 {} {}：{} 个安装包，Zip-Lzma2={}，安装目录模板={}",
-            comp.sap_code,
-            comp.codex_version,
-            zip_files.len(),
-            zip_lzma2,
-            if install_dir_template.is_empty() {
-                "[AdobeProgramFiles]\\<SAP>"
-            } else {
-                &install_dir_template
-            }
-        ));
-        plans.push(CompPlan {
-            comp,
-            dir: comp_dir,
-            zip_files,
-            install_dir_template,
-            zip_lzma2,
-        });
-    }
+    let plans = build_plans(dir, &comps, &mut log)?;
 
     let total_bytes: u64 = plans
         .iter()
@@ -1988,4 +1981,570 @@ fn set_folder_icon(folder: &str, icon: &str) -> Result<(), String> {
 #[allow(dead_code)]
 fn _unused(_: Hkey) {
     let _ = RegDeleteTreeW;
+}
+
+// ============================================================================
+// 内置卸载引擎（按 driver.xml + 各包 .pimx 反向清理，不依赖 AdobeUninstaller.exe）
+// ============================================================================
+
+#[derive(Default)]
+struct UninstallStats {
+    files: usize,
+    dirs: usize,
+    reg_values: usize,
+    reg_keys: usize,
+    shortcuts: usize,
+    icons: usize,
+    errors: usize,
+}
+
+struct ZipEntryInfo {
+    /// zip 内路径（统一为正斜杠）。
+    name: String,
+    /// 小写路径，供大小写不敏感匹配。
+    lower: String,
+    is_dir: bool,
+}
+
+fn build_plans(
+    dir: &Path,
+    comps: &[DriverComponent],
+    log: &mut ChildLog,
+) -> Result<Vec<CompPlan>, String> {
+    let mut plans: Vec<CompPlan> = Vec::new();
+    for comp in comps {
+        let esd = comp.esd_directory.trim();
+        let esd = esd.trim_start_matches("./").trim_start_matches(".\\");
+        let comp_dir = if esd.is_empty() {
+            dir.join(&comp.sap_code)
+        } else {
+            dir.join(esd)
+        };
+        if !comp_dir.is_dir() {
+            log.line(&format!(
+                "[警告] 跳过 {}：找不到目录 {}",
+                comp.sap_code,
+                comp_dir.display()
+            ));
+            continue;
+        }
+        let (install_dir_template, zip_lzma2) = read_application_json(&comp_dir);
+        let mut zip_files: Vec<PathBuf> = fs::read_dir(&comp_dir)
+            .map_err(|e| format!("读取目录失败 {}：{}", comp_dir.display(), e))?
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| {
+                p.is_file()
+                    && p.extension()
+                        .map(|e| e.eq_ignore_ascii_case("zip"))
+                        .unwrap_or(false)
+            })
+            .collect();
+        zip_files.sort();
+        if zip_files.is_empty() {
+            log.line(&format!(
+                "[警告] 跳过 {}：{} 下没有 zip 安装包",
+                comp.sap_code,
+                comp_dir.display()
+            ));
+            continue;
+        }
+        log.line(&format!(
+            "组件 {} {}：{} 个安装包，Zip-Lzma2={}，安装目录模板={}",
+            comp.sap_code,
+            comp.codex_version,
+            zip_files.len(),
+            zip_lzma2,
+            if install_dir_template.is_empty() {
+                "[AdobeProgramFiles]\\<SAP>"
+            } else {
+                &install_dir_template
+            }
+        ));
+        plans.push(CompPlan {
+            comp: comp.clone(),
+            dir: comp_dir,
+            zip_files,
+            install_dir_template,
+            zip_lzma2,
+        });
+    }
+    Ok(plans)
+}
+
+fn list_zip_entries(zip_path: &Path) -> Result<Vec<ZipEntryInfo>, String> {
+    let file = File::open(zip_path).map_err(|e| format!("打开 zip 失败：{}", e))?;
+    let mut archive = zip::ZipArchive::new(file).map_err(|e| format!("解析 zip 失败：{}", e))?;
+    let mut out = Vec::with_capacity(archive.len());
+    for i in 0..archive.len() {
+        let entry = archive
+            .by_index(i)
+            .map_err(|e| format!("读取 zip 条目失败：{}", e))?;
+        let raw = entry.name().replace('\\', "/");
+        let is_dir = raw.ends_with('/');
+        out.push(ZipEntryInfo {
+            lower: raw.to_ascii_lowercase(),
+            name: raw,
+            is_dir,
+        });
+    }
+    Ok(out)
+}
+
+fn clear_file_attrs(path: &Path) {
+    let s = path.to_string_lossy().to_string();
+    let attrs = unsafe { GetFileAttributesW(wide(&s).as_ptr()) };
+    if attrs != u32::MAX && (attrs & (0x1 | 0x2 | 0x4)) != 0 {
+        unsafe {
+            SetFileAttributesW(wide(&s).as_ptr(), 0x80); // FILE_ATTRIBUTE_NORMAL
+        }
+    }
+}
+
+fn remove_file_force(path: &Path) -> bool {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    if meta.is_dir() {
+        return false;
+    }
+    clear_file_attrs(path);
+    fs::remove_file(path).is_ok()
+}
+
+/// 规范化路径字符串用于比较：反斜杠统一、折叠重复分隔符、去尾部斜杠、转小写。
+fn norm_path_str(p: &Path) -> String {
+    let s = p.to_string_lossy().replace('/', "\\").to_ascii_lowercase();
+    let mut out = String::with_capacity(s.len());
+    let mut last_sep = false;
+    for ch in s.chars() {
+        if ch == '\\' {
+            if last_sep {
+                continue;
+            }
+            last_sep = true;
+        } else {
+            last_sep = false;
+        }
+        out.push(ch);
+    }
+    out.trim_end_matches('\\').to_string()
+}
+
+fn is_within(path: &Path, container: &Path) -> bool {
+    let p = norm_path_str(path);
+    let c = norm_path_str(container);
+    p == c || p.starts_with(&format!("{}\\", c))
+}
+
+/// 从 `start` 逐级向上删除空目录，最远删除到 `stop`（含）为止。
+fn prune_empty_dirs(start: &Path, stop: &Path, stats: &mut UninstallStats) {
+    let stop_norm = norm_path_str(stop);
+    let mut cur = start.to_path_buf();
+    loop {
+        if !is_within(&cur, stop) {
+            break;
+        }
+        let cur_norm = norm_path_str(&cur);
+        if fs::remove_dir(&cur).is_err() {
+            break;
+        }
+        stats.dirs += 1;
+        if cur_norm == stop_norm {
+            break;
+        }
+        match cur.parent() {
+            Some(p) => cur = p.to_path_buf(),
+            None => break,
+        }
+    }
+}
+
+/// 单文件资产的落盘目标（与安装端 `file_asset_destination` 一致）。
+fn single_asset_destination(target: &Path, entry_name: &str) -> PathBuf {
+    let src_name = entry_name.rsplit('/').next().unwrap_or(entry_name);
+    let t = target
+        .to_string_lossy()
+        .trim_end_matches(['\\', '/'])
+        .to_string();
+    let target_path = PathBuf::from(&t);
+    let target_name = target_path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let src_ext = Path::new(src_name)
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    let tgt_ext = Path::new(&target_name)
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    let is_file_path = target_name.eq_ignore_ascii_case(src_name)
+        || (!src_ext.is_empty() && src_ext == tgt_ext);
+    if is_file_path {
+        target_path
+    } else {
+        target_path.join(src_name)
+    }
+}
+
+fn delete_registry_value(path: &str, name: &str) -> Result<bool, String> {
+    const KEY_SET_VALUE: u32 = 0x0002;
+    let (hive, sub) = split_registry_path(path);
+    if sub.is_empty() {
+        return Ok(false);
+    }
+    let mut key: Hkey = std::ptr::null_mut();
+    let rc = unsafe { RegOpenKeyExW(hive, wide(&sub).as_ptr(), 0, KEY_SET_VALUE, &mut key) };
+    if rc == 2 {
+        return Ok(false); // ERROR_FILE_NOT_FOUND
+    }
+    if rc != 0 {
+        return Err(format!("RegOpenKeyExW 错误码 {}", rc));
+    }
+    let rc = unsafe { RegDeleteValueW(key, wide(name).as_ptr()) };
+    unsafe {
+        RegCloseKey(key);
+    }
+    if rc == 0 {
+        Ok(true)
+    } else if rc == 2 {
+        Ok(false)
+    } else {
+        Err(format!("RegDeleteValueW 错误码 {}", rc))
+    }
+}
+
+fn delete_registry_key(hive: Hkey, sub: &str) -> bool {
+    if sub.is_empty() {
+        return false;
+    }
+    unsafe { RegDeleteKeyW(hive, wide(sub).as_ptr()) == 0 }
+}
+
+fn uninstall_package(
+    pkg: &PimxPackage,
+    props: &Props,
+    entries: &[ZipEntryInfo],
+    log: &mut ChildLog,
+    stats: &mut UninstallStats,
+    base: f32,
+    span: f32,
+) -> Result<(), String> {
+    // 0) 先清除文件夹图标（desktop.ini + 目录只读属性），否则目录非空无法在下面回收
+    for f in &pkg.folder_icons {
+        let folder = props.resolve(&f.folder_path).replace('/', "\\");
+        if folder.is_empty() || folder.contains('[') {
+            continue;
+        }
+        let ini = Path::new(&folder).join("desktop.ini");
+        if ini.is_file() {
+            clear_file_attrs(&ini);
+            if fs::remove_file(&ini).is_ok() {
+                stats.icons += 1;
+            }
+        }
+        let folder_w = wide(&folder);
+        let attrs = unsafe { GetFileAttributesW(folder_w.as_ptr()) };
+        if attrs != u32::MAX && (attrs & 0x1) != 0 {
+            unsafe {
+                SetFileAttributesW(folder_w.as_ptr(), attrs & !0x1);
+            }
+        }
+    }
+
+    // 1) 删除资产对应的已部署文件（按 zip 内条目精确映射，不整目录盲删）
+    let staging = entries
+        .iter()
+        .filter_map(|e| e.name.split('/').next())
+        .find(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit()))
+        .unwrap_or("")
+        .to_string();
+    let asset_count = pkg.assets.iter().filter(|a| !a.ignore_asset).count().max(1);
+    // 记录需要回收的空目录：(起始目录, 向上清理的边界)
+    let mut prune_targets: Vec<(PathBuf, PathBuf)> = Vec::new();
+    for (i, a) in pkg.assets.iter().enumerate() {
+        if a.ignore_asset {
+            continue;
+        }
+        let target_raw = props.resolve(&a.target).replace('/', "\\");
+        if target_raw.is_empty()
+            || target_raw.contains('[')
+            || !Path::new(&target_raw).is_absolute()
+        {
+            log.line(&format!("[警告] 资源目标路径无效，跳过清理：{}", a.target));
+            continue;
+        }
+        let src_norm = a.source.replace('/', "\\");
+        let src_lower = src_norm.to_ascii_lowercase();
+        let rel_src = if src_lower.starts_with("[stagingfolder]") {
+            src_norm["[StagingFolder]".len()..]
+                .trim_matches('\\')
+                .to_string()
+        } else {
+            log.line(&format!(
+                "[警告] 无法识别的资源源路径，跳过清理：{}",
+                a.source
+            ));
+            continue;
+        };
+        let prefix = match (staging.is_empty(), rel_src.is_empty()) {
+            (true, true) => String::new(),
+            (true, false) => rel_src.clone(),
+            (false, true) => staging.clone(),
+            (false, false) => format!("{}/{}", staging, rel_src),
+        };
+        if prefix.is_empty() {
+            continue;
+        }
+        let prefix_lc = prefix.to_ascii_lowercase();
+        let dir_prefix_lc = format!("{}/", prefix_lc);
+        let is_dir_asset = entries.iter().any(|e| e.lower.starts_with(&dir_prefix_lc));
+        let mut removed = 0usize;
+        if is_dir_asset {
+            for e in entries.iter().filter(|e| e.lower.starts_with(&dir_prefix_lc)) {
+                if e.is_dir {
+                    continue;
+                }
+                let Some(rel) = e.name.get(prefix.len() + 1..) else {
+                    continue;
+                };
+                let dest = Path::new(&target_raw).join(rel.replace('/', "\\"));
+                if remove_file_force(&dest) {
+                    removed += 1;
+                    if let Some(p) = dest.parent() {
+                        prune_targets.push((p.to_path_buf(), PathBuf::from(&target_raw)));
+                    }
+                }
+            }
+        } else {
+            let matched: Vec<&ZipEntryInfo> =
+                entries.iter().filter(|e| e.lower == prefix_lc).collect();
+            if matched.is_empty() {
+                log.line(&format!(
+                    "[警告] 安装包内未找到资源条目，跳过清理：{}",
+                    a.source
+                ));
+            }
+            for e in matched {
+                let dest = single_asset_destination(Path::new(&target_raw), &e.name);
+                if remove_file_force(&dest) {
+                    removed += 1;
+                    if let Some(p) = dest.parent() {
+                        // 单文件资产只回收该文件所在目录（不向上越界）
+                        prune_targets.push((p.to_path_buf(), p.to_path_buf()));
+                    }
+                }
+            }
+        }
+        stats.files += removed;
+        log.line(&format!(
+            "清理文件：{} → {}（{} 个文件）",
+            a.source, target_raw, removed
+        ));
+        log.progress(
+            base + span * (i as f32 / asset_count as f32) * 0.5,
+            &format!("清理 {}", target_raw),
+        );
+    }
+
+    // 所有资产文件删完后统一回收空目录（最深的先处理）
+    prune_targets.sort_by_key(|(d, _)| std::cmp::Reverse(d.components().count()));
+    for (d, stop) in &prune_targets {
+        prune_empty_dirs(d, stop, stats);
+    }
+
+    // 2) 删除写入的注册表值，并回收空键
+    let mut reg_paths: Vec<String> = Vec::new();
+    for r in &pkg.registries {
+        let path = props.resolve(&r.path).replace('/', "\\");
+        if path.is_empty() || path.contains('[') {
+            continue;
+        }
+        let name = props.resolve(&r.name);
+        let vname = if name.is_empty() || name.eq_ignore_ascii_case("Default") {
+            String::new()
+        } else {
+            name
+        };
+        match delete_registry_value(&path, &vname) {
+            Ok(true) => stats.reg_values += 1,
+            Ok(false) => {}
+            Err(e) => {
+                stats.errors += 1;
+                if stats.errors <= 10 {
+                    log.line(&format!("[警告] 删除注册表值失败 {}：{}", path, e));
+                }
+            }
+        }
+        reg_paths.push(path);
+    }
+    // 由深到浅：仅当键内已无子键时 RegDeleteKeyW 才成功，因此不会误删仍被使用的键
+    reg_paths.sort_by_key(|p| std::cmp::Reverse(p.len()));
+    reg_paths.dedup();
+    for p in &reg_paths {
+        let mut cur = p.clone();
+        loop {
+            let (hive, sub) = split_registry_path(&cur);
+            if sub.is_empty() {
+                break;
+            }
+            if !delete_registry_key(hive, &sub) {
+                break;
+            }
+            stats.reg_keys += 1;
+            match cur.rfind('\\') {
+                Some(idx) => cur.truncate(idx),
+                None => break,
+            }
+        }
+    }
+
+    // 3) 删除快捷方式
+    for s in &pkg.shortcuts {
+        let dir_raw = props.resolve(&s.directory).replace('/', "\\");
+        let name = props.resolve(&s.name).trim().to_string();
+        if dir_raw.is_empty()
+            || name.is_empty()
+            || dir_raw.contains('[')
+            || name.contains('[')
+        {
+            continue;
+        }
+        let lnk = Path::new(&dir_raw).join(format!("{}.lnk", name));
+        if remove_file_force(&lnk) {
+            stats.shortcuts += 1;
+            log.line(&format!("删除快捷方式：{}", lnk.display()));
+        }
+    }
+
+    // 4) 清理剩余的 desktop.ini（如用户已有自定义文件夹图标，安装时不会覆盖）—— 由步骤 0 处理
+    log.progress(
+        base + span * 0.9,
+        &format!("清理 {} 完成", pkg.package_name),
+    );
+    Ok(())
+}
+
+fn uninstall_driver_dir(dir: &Path) -> Result<(), String> {
+    let mut log = ChildLog::new(dir);
+    let started = Instant::now();
+    log.line("========================================");
+    log.line("Adobe Downloader 内置卸载引擎启动");
+    log.line(&format!("安装包目录：{}", dir.display()));
+    log.progress(0.0, "准备卸载…");
+
+    let driver_path = dir.join("driver.xml");
+    let xml = fs::read_to_string(&driver_path)
+        .map_err(|e| format!("读取 driver.xml 失败：{}", e))?;
+    let driver = parse_driver(&xml)?;
+    log.line(&format!(
+        "主产品：{} {} 语言：{} 安装根目录：{}",
+        driver.product.sap_code,
+        driver.product.codex_version,
+        driver.install_language,
+        driver.install_dir
+    ));
+
+    // 先卸载主产品，再卸载依赖组件
+    let mut comps: Vec<DriverComponent> = vec![driver.product.clone()];
+    comps.extend(driver.dependencies.iter().cloned());
+    let plans = build_plans(dir, &comps, &mut log)?;
+
+    let total_bytes: u64 = plans
+        .iter()
+        .flat_map(|p| p.zip_files.iter())
+        .filter_map(|p| fs::metadata(p).ok().map(|m| m.len()))
+        .sum::<u64>()
+        .max(1);
+    let mut done_bytes: u64 = 0;
+    let mut stats = UninstallStats::default();
+
+    for plan in plans.iter() {
+        for zip_path in &plan.zip_files {
+            let zip_size = fs::metadata(zip_path).map(|m| m.len()).unwrap_or(0);
+            let zip_name = zip_path
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            let base = done_bytes as f32 / total_bytes as f32;
+            let span = zip_size as f32 / total_bytes as f32;
+            log.progress(
+                base,
+                &format!("[{}] 检查 {}", plan.comp.sap_code, zip_name),
+            );
+
+            let pimx_xml = match read_pimx_from_zip(zip_path) {
+                Ok(Some(x)) => x,
+                Ok(None) => {
+                    done_bytes += zip_size;
+                    continue;
+                }
+                Err(e) => {
+                    log.line(&format!(
+                        "[警告] 读取 {} 的安装清单失败，跳过：{}",
+                        zip_name, e
+                    ));
+                    done_bytes += zip_size;
+                    continue;
+                }
+            };
+            let pkg = parse_pimx(&pimx_xml, &driver.install_language)?;
+            let staging_placeholder = PathBuf::from("[StagingFolder]");
+            let mut props = base_props(&driver, &staging_placeholder);
+            let tpl = if plan.install_dir_template.is_empty() {
+                format!("[AdobeProgramFiles]\\{}", plan.comp.sap_code)
+            } else {
+                plan.install_dir_template.clone()
+            };
+            let install_dir = props.resolve(&tpl).replace('/', "\\");
+            props.set("INSTALLDIR", &install_dir);
+            if !props.evaluate(&pkg.condition) {
+                done_bytes += zip_size;
+                log.progress(
+                    done_bytes as f32 / total_bytes as f32,
+                    &format!("[{}] 跳过 {}", plan.comp.sap_code, zip_name),
+                );
+                continue;
+            }
+
+            log.line(&format!(
+                "[{}] 卸载 {}（{}）",
+                plan.comp.sap_code, pkg.package_name, zip_name
+            ));
+            let entries = match list_zip_entries(zip_path) {
+                Ok(v) => v,
+                Err(e) => {
+                    stats.errors += 1;
+                    log.line(&format!("[警告] {}：{}", zip_name, e));
+                    done_bytes += zip_size;
+                    continue;
+                }
+            };
+            let res = uninstall_package(&pkg, &props, &entries, &mut log, &mut stats, base, span);
+            if let Err(e) = res {
+                stats.errors += 1;
+                log.line(&format!("[警告] 清理 {} 失败：{}", zip_name, e));
+            }
+            done_bytes += zip_size;
+            log.progress(
+                done_bytes as f32 / total_bytes as f32,
+                &format!("[{}] 完成 {}", plan.comp.sap_code, zip_name),
+            );
+        }
+    }
+
+    log.line(&format!(
+        "卸载汇总：删除文件 {} 个、目录 {} 个、注册表值 {} 条、空键 {} 个、快捷方式 {} 个、文件夹图标 {} 个",
+        stats.files, stats.dirs, stats.reg_values, stats.reg_keys, stats.shortcuts, stats.icons
+    ));
+    if stats.errors > 0 {
+        log.line(&format!("[警告] 有 {} 条清理操作失败", stats.errors));
+    }
+    log.progress(1.0, "卸载完成");
+    log.line(&format!(
+        "卸载完成，用时 {:.1} 秒",
+        started.elapsed().as_secs_f32()
+    ));
+    Ok(())
 }

@@ -53,6 +53,10 @@ pub enum Command {
     LaunchUninstall {
         args: String,
     },
+    /// 内置卸载：根据已下载的安装包目录反向清理（不依赖 AdobeUninstaller.exe）。
+    UninstallBuiltin {
+        install_folder: String,
+    },
     ScanCleanup,
     ExecuteCleanup {
         paths: Vec<String>,
@@ -105,10 +109,12 @@ pub enum Event {
         percent: f32,
         message: String,
     },
-    /// 内置安装引擎结束：成功或失败信息。
+    /// 内置安装/卸载引擎结束：成功或失败信息。
     InstallDone {
         ok: bool,
         message: String,
+        /// true 表示卸载任务（内置卸载），false 表示安装任务。
+        uninstall: bool,
     },
     CleanupScanned {
         items: Vec<CleanupItem>,
@@ -217,6 +223,10 @@ impl Engine {
                         let _ = ev.send(Event::Log {
                             line: format!("{}{}", if ok { "卸载器已发起。" } else { "卸载器启动失败。" }, msg),
                         });
+                    }
+                    Command::UninstallBuiltin { install_folder } => {
+                        let dir = std::path::PathBuf::from(&install_folder);
+                        run_uninstall_job(&dir, &ev);
                     }
                     Command::ScanCleanup => {
                         let items = scan_candidates();
@@ -576,7 +586,55 @@ fn run_install_job(dir: &std::path::Path, ev: &mpsc::Sender<Event>) {
             message
         ),
     });
-    let _ = ev.send(Event::InstallDone { ok, message });
+    let _ = ev.send(Event::InstallDone {
+        ok,
+        message,
+        uninstall: false,
+    });
+}
+
+/// 调用内置卸载引擎：通过 UAC 自提权子进程清理 `dir` 对应产品的文件与注册表。
+fn run_uninstall_job(dir: &std::path::Path, ev: &mpsc::Sender<Event>) {
+    let dir_buf = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+    let dir = dir_buf.as_path();
+    let _ = ev.send(Event::Log {
+        line: format!("========== 开始内置卸载：{} ==========", dir.display()),
+    });
+    let _ = ev.send(Event::InstallProgress {
+        percent: 0.0,
+        message: "等待管理员授权卸载（请在 UAC 弹窗点击“是”）…".to_string(),
+    });
+    let ev_log = ev.clone();
+    let ev_prog = ev.clone();
+    let mut on_log = move |line: String| {
+        let _ = ev_log.send(Event::Log { line });
+    };
+    let mut on_progress = move |percent: f32, message: String| {
+        let _ = ev_prog.send(Event::InstallProgress { percent, message });
+    };
+    let result = crate::installer::run_elevated_uninstall(dir, &mut on_log, &mut on_progress);
+    let (ok, message) = match result {
+        Ok(()) => (true, "卸载完成".to_string()),
+        Err(e) => (false, e),
+    };
+    if ok {
+        let _ = ev.send(Event::InstallProgress {
+            percent: 1.0,
+            message: message.clone(),
+        });
+    }
+    let _ = ev.send(Event::Log {
+        line: format!(
+            "{}：{}",
+            if ok { "卸载成功" } else { "卸载失败" },
+            message
+        ),
+    });
+    let _ = ev.send(Event::InstallDone {
+        ok,
+        message,
+        uninstall: true,
+    });
 }
 
 #[cfg(windows)]
@@ -623,7 +681,7 @@ pub fn launch_uninstaller(args: &str) -> (bool, String) {
             return (
                 false,
                 format!(
-                    "未找到 AdobeUninstaller.exe（需从 Adobe Admin Console 下载）；官方命令示例：{}",
+                    "未找到 AdobeUninstaller.exe（Adobe 官方企业卸载工具，需从 Admin Console 下载）；官方命令示例：{}。可通过安装进度页的“内置卸载”清理本工具安装的产品。",
                     cmd
                 ),
             );

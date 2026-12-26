@@ -424,18 +424,23 @@ impl App {
                     }
                     ctx.request_repaint();
                 }
-                Event::InstallDone { ok, message } => {
+                Event::InstallDone {
+                    ok,
+                    message,
+                    uninstall,
+                } => {
                     self.install.active = false;
                     self.install.done = true;
                     self.install.ok = ok;
                     self.install.summary = message.clone();
+                    let verb = if uninstall { "卸载" } else { "安装" };
                     if ok {
                         self.install.percent = 1.0;
                         self.install.message = message.clone();
-                        self.notify(format!("安装完成：{}", message));
+                        self.notify(format!("{}完成：{}", verb, message));
                     } else {
-                        self.install.message = format!("安装失败：{}", message);
-                        self.notify(format!("安装失败：{}", message));
+                        self.install.message = format!("{}失败：{}", verb, message);
+                        self.notify(format!("{}失败：{}", verb, message));
                     }
                     ctx.request_repaint();
                 }
