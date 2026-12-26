@@ -1,0 +1,305 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Adobe Downloader · Windows</title>
+<style>
+  :root {
+    --bg: #f6f7f9;
+    --card: #ffffff;
+    --line: #e3e7ee;
+    --text: #1c2230;
+    --muted: #667085;
+    --brand: #e1251b;
+    --brand-dark: #b71c14;
+    --ok: #16794c;
+    --warn: #b54708;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.5 "Segoe UI", "Microsoft YaHei", sans-serif; }
+  header { background: var(--card); border-bottom: 1px solid var(--line); padding: 14px 22px; display: flex; flex-wrap: wrap; gap: 14px; align-items: center; justify-content: space-between; }
+  .brand { display: flex; align-items: center; gap: 10px; font-size: 18px; font-weight: 650; }
+  .brand .dot { width: 10px; height: 10px; border-radius: 3px; background: var(--brand); }
+  .brand small { font-weight: 400; color: var(--muted); font-size: 12px; }
+  .toolbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+  select, input[type=text], button { font: inherit; border: 1px solid var(--line); border-radius: 7px; padding: 7px 10px; background: #fff; color: var(--text); }
+  button { cursor: pointer; }
+  button:hover { border-color: #c3cbd8; }
+  button.primary { background: var(--brand); border-color: var(--brand); color: #fff; font-weight: 600; }
+  button.primary:hover { background: var(--brand-dark); }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  label.chk { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); cursor: pointer; }
+  main { max-width: 1440px; margin: 0 auto; padding: 18px 22px; display: grid; grid-template-columns: minmax(360px, 1.25fr) minmax(350px, 1fr); gap: 18px; align-items: start; }
+  .panel { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px; }
+  .panel h2 { margin: 0 0 12px; font-size: 15px; font-weight: 650; }
+  .search { width: 100%; margin-bottom: 12px; }
+  .catalog { max-height: 62vh; overflow-y: auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 10px; padding-right: 4px; }
+  .app-card { border: 1px solid var(--line); border-radius: 10px; padding: 10px; display: flex; gap: 10px; align-items: center; cursor: pointer; transition: .15s; background: #fff; }
+  .app-card:hover { border-color: #b7c2d4; background: #fafbfd; }
+  .app-card.selected { border-color: var(--brand); background: #fff4f3; box-shadow: 0 0 0 1px var(--brand) inset; }
+  .app-card img { width: 38px; height: 38px; object-fit: contain; flex: none; border-radius: 6px; background: #f2f4f7; }
+  .app-card .name { font-weight: 600; font-size: 13px; line-height: 1.25; }
+  .app-card .meta { color: var(--muted); font-size: 11px; margin-top: 3px; }
+  .tag { display: inline-block; padding: 1px 6px; border-radius: 4px; background: #eef1f6; color: #475467; font-size: 10px; margin-left: 4px; }
+  .tag.sti { background: #fff4e5; color: #b54708; }
+  .form-row { margin-bottom: 12px; }
+  .form-row > label { display: block; color: var(--muted); font-size: 12px; margin-bottom: 4px; }
+  .form-row select, .form-row input { width: 100%; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .hint { color: var(--muted); font-size: 12px; margin-top: 6px; }
+  .status-line { padding: 9px 11px; border-radius: 7px; background: #f2f6ff; color: #29457a; font-size: 12px; margin-bottom: 12px; }
+  .status-line.ok { background: #eaf7f0; color: var(--ok); }
+  .status-line.warn { background: #fff5e8; color: var(--warn); }
+  .deps { max-height: 140px; overflow-y: auto; border: 1px solid var(--line); border-radius: 7px; padding: 8px; background: #fafbfd; font-size: 12px; }
+  .deps div { padding: 2px 0; }
+  .actions { display: flex; gap: 10px; margin-top: 14px; }
+  .actions button { flex: 1; padding: 10px; }
+  #tasksPanel { grid-column: 1 / -1; }
+  .task { border: 1px solid var(--line); border-radius: 9px; padding: 12px; margin-top: 10px; }
+  .task-head { display: flex; justify-content: space-between; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .task-title { font-weight: 600; }
+  .badge { font-size: 11px; padding: 2px 8px; border-radius: 99px; background: #eef1f6; }
+  .badge.done { background: #e5f6ed; color: var(--ok); }
+  .badge.error { background: #fdecea; color: var(--brand-dark); }
+  .badge.cancelled { background: #fff4e5; color: var(--warn); }
+  .bar { height: 7px; background: #eceff5; border-radius: 99px; overflow: hidden; margin: 9px 0 6px; }
+  .bar > div { height: 100%; background: var(--brand); width: 0; transition: width .25s; }
+  .task-msg { font-size: 12px; color: var(--muted); word-break: break-all; }
+  .task-actions { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
+  .task-actions button { font-size: 12px; padding: 4px 9px; }
+  pre.logs { margin: 8px 0 0; padding: 8px; background: #f7f8fa; border: 1px solid var(--line); border-radius: 6px; max-height: 160px; overflow: auto; font-size: 11px; color: #475467; white-space: pre-wrap; }
+  .empty { color: var(--muted); font-size: 13px; padding: 10px 0; }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand"><span class="dot"></span>Adobe Downloader <small>Windows 版 · 官方包下载与安装</small></div>
+  <div class="toolbar">
+    <label>平台 <select id="platform"><option value="win64">Windows x64 (win64)</option><option value="winarm64">Windows ARM64 (winarm64)</option></select></label>
+    <label class="chk"><input type="checkbox" id="showComponents">显示依赖组件 (sti)</label>
+    <button id="refreshBtn">刷新目录</button>
+  </div>
+</header>
+
+<main>
+  <section class="panel">
+    <h2>选择 Adobe 软件 <span id="catalogCount" class="hint"></span></h2>
+    <input id="search" class="search" type="text" placeholder="搜索名称或 SAP 代码，例如 PHSP / Photoshop">
+    <div id="catalog" class="catalog"><div class="empty">正在加载产品目录…</div></div>
+  </section>
+
+  <section class="panel">
+    <h2 id="selectedTitle">下载与安装设置</h2>
+    <div id="setupStatus" class="status-line">正在检测本机 Adobe 安装器…</div>
+    <div class="grid2">
+      <div class="form-row"><label>版本</label><select id="version"></select></div>
+      <div class="form-row"><label>安装语言</label><select id="language"></select></div>
+    </div>
+    <div class="form-row"><label>下载保存目录</label><input id="destination" type="text" value="D:\AdobePackages"></div>
+    <div class="form-row"><label>安装目录（写入 driver.xml 的 InstallDir）</label><input id="installDir" type="text" value="C:\Program Files\Adobe"></div>
+    <div class="form-row"><label>官方安装器 Setup.exe（留空则自动检测）</label><input id="setupExe" type="text" placeholder="自动检测"></div>
+    <div class="form-row"><label>并发下载数</label><input id="jobs" type="text" value="4"></div>
+    <div class="form-row"><label>依赖组件预览</label><div id="deps" class="deps">选择产品与版本后显示</div></div>
+    <div class="actions">
+      <button id="downloadBtn" disabled>仅下载安装包</button>
+      <button id="installBtn" class="primary" disabled>下载并安装</button>
+    </div>
+    <div class="hint">点击“下载并安装”会先下载官方包、生成 driver.xml，再以管理员权限调用本机 Adobe HDBox Setup.exe（会弹出 UAC 确认）。任务完成仅表示文件就绪且安装器已发起，实际安装结果以 Adobe 安装器窗口为准；软件授权需用户自行具备。</div>
+  </section>
+
+  <section class="panel" id="tasksPanel">
+    <h2>任务队列</h2>
+    <div id="tasks" class="empty">暂无任务</div>
+  </section>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+let catalog = [];
+let selected = null;
+let languages = [];
+
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+async function getJSON(url, opts) {
+  const r = await fetch(url, opts);
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error || ('HTTP ' + r.status));
+  return data;
+}
+
+async function loadSetup() {
+  try {
+    const d = await getJSON('/api/setup');
+    languages = d.languages || [];
+    if (d.setupExe) {
+      $('setupStatus').className = 'status-line ok';
+      $('setupStatus').textContent = '已找到 Adobe 官方安装器：' + d.setupExe;
+    } else {
+      $('setupStatus').className = 'status-line warn';
+      $('setupStatus').textContent = '未检测到 HDBox\\Setup.exe；仍可下载并生成 driver.xml，安装需先安装 Creative Cloud 或手动指定 Setup.exe。';
+    }
+  } catch (e) {
+    $('setupStatus').textContent = '检测安装器失败：' + e.message;
+  }
+}
+
+async function loadCatalog(refresh = false) {
+  const platform = $('platform').value;
+  const components = $('showComponents').checked ? '1' : '0';
+  $('catalog').innerHTML = '<div class="empty">正在加载产品目录…</div>';
+  try {
+    const d = await getJSON(`/api/catalog?platform=${platform}&components=${components}&refresh=${refresh ? 1 : 0}`);
+    catalog = d.products || [];
+    $('catalogCount').textContent = `（${catalog.length} 项，CDN: ${d.cdn}）`;
+    renderCatalog();
+  } catch (e) {
+    $('catalog').innerHTML = '<div class="empty">加载失败：' + esc(e.message) + '</div>';
+  }
+}
+
+function renderCatalog() {
+  const q = $('search').value.trim().toLowerCase();
+  const list = catalog.filter(p => !q || p.sapCode.toLowerCase().includes(q) || p.displayName.toLowerCase().includes(q));
+  if (!list.length) {
+    $('catalog').innerHTML = '<div class="empty">没有匹配的产品</div>';
+    return;
+  }
+  $('catalog').innerHTML = list.map(p => {
+    const latest = p.versions[0] ? p.versions[0].version : '-';
+    return `<div class="app-card ${selected && selected.sapCode === p.sapCode ? 'selected' : ''}" data-sap="${esc(p.sapCode)}">
+      <img src="${esc(p.icon)}" alt="" onerror="this.style.visibility='hidden'">
+      <div><div class="name">${esc(p.displayName)}<span class="tag ${p.channel}">${p.channel}</span></div>
+      <div class="meta">${esc(p.sapCode)} · 最新 ${esc(latest)}</div></div></div>`;
+  }).join('');
+  $('catalog').querySelectorAll('.app-card').forEach(el => {
+    el.onclick = () => selectProduct(el.dataset.sap);
+  });
+}
+
+async function selectProduct(sap) {
+  selected = catalog.find(p => p.sapCode === sap);
+  if (!selected) return;
+  renderCatalog();
+  $('selectedTitle').textContent = selected.displayName + ' [' + selected.sapCode + ']';
+  $('version').innerHTML = selected.versions
+    .filter(v => !v.disabled)
+    .map(v => `<option value="${esc(v.version)}">${esc(v.version)}</option>`).join('');
+  await onVersionChanged();
+  $('downloadBtn').disabled = false;
+  $('installBtn').disabled = false;
+}
+
+async function onVersionChanged() {
+  if (!selected) return;
+  const version = $('version').value;
+  const platform = $('platform').value;
+  $('deps').textContent = '正在查询依赖与语言…';
+  try {
+    const [langData, depData] = await Promise.all([
+      getJSON(`/api/languages?platform=${platform}&sap=${encodeURIComponent(selected.sapCode)}&version=${encodeURIComponent(version)}`),
+      getJSON(`/api/dependencies?platform=${platform}&sap=${encodeURIComponent(selected.sapCode)}&version=${encodeURIComponent(version)}`),
+    ]);
+    const prev = $('language').value;
+    const opts = (langData.languages.length ? langData.languages : languages);
+    $('language').innerHTML = opts.map(l => `<option value="${esc(l)}">${esc(l)}</option>`).join('');
+    if (opts.includes(prev)) $('language').value = prev;
+    else if (opts.includes('zh_CN')) $('language').value = 'zh_CN';
+    else if (opts.includes('en_US')) $('language').value = 'en_US';
+    const plan = depData.plan || [];
+    $('deps').innerHTML = plan.map((p, i) =>
+      `<div>${i === 0 ? '<b>主程序</b>' : '依赖'}：${esc(p.displayName)} [${esc(p.sapCode)} ${esc(p.version)}]</div>`
+    ).join('');
+  } catch (e) {
+    $('language').innerHTML = languages.map(l => `<option value="${esc(l)}">${esc(l)}</option>`).join('');
+    $('deps').textContent = '查询失败：' + e.message;
+  }
+}
+
+function payload(install) {
+  return {
+    sapCode: selected.sapCode,
+    version: $('version').value,
+    language: $('language').value,
+    platform: $('platform').value,
+    destination: $('destination').value.trim(),
+    installDir: $('installDir').value.trim(),
+    setupExe: $('setupExe').value.trim(),
+    jobs: Math.max(1, Math.min(16, parseInt($('jobs').value, 10) || 4)),
+    install: install
+  };
+}
+
+async function submit(install) {
+  if (!selected) return;
+  try {
+    await getJSON('/api/tasks', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload(install))});
+    await loadTasks();
+  } catch (e) {
+    alert('创建任务失败：' + e.message);
+  }
+}
+
+async function loadTasks() {
+  try {
+    const d = await getJSON('/api/tasks');
+    const tasks = d.tasks || [];
+    if (!tasks.length) { $('tasks').innerHTML = '<div class="empty">暂无任务</div>'; return; }
+    $('tasks').innerHTML = tasks.slice().reverse().map(t => {
+      const r = t.result || {};
+      return `<div class="task" data-id="${esc(t.id)}">
+        <div class="task-head">
+          <div class="task-title">${esc(t.sapCode)} ${esc(t.version)} · ${esc(t.language)} · ${esc(t.platform)} ${t.install ? '（下载并安装）' : ''}</div>
+          <span class="badge ${esc(t.status)}">${esc(t.status)}</span>
+        </div>
+        <div class="bar"><div style="width:${t.progress}%"></div></div>
+        <div class="task-msg">${esc(t.message)}</div>
+        ${t.error ? '<div class="task-msg" style="color:var(--brand-dark)">' + esc(t.error) + '</div>' : ''}
+        <div class="task-actions">
+          ${t.status === 'running' ? `<button data-act="cancel" data-id="${esc(t.id)}">取消任务</button>` : ''}
+          ${r.installFolder ? `<button data-act="open" data-path="${esc(r.installFolder)}" data-root="${esc(t.destination)}">打开下载目录</button>` : ''}
+          <button data-act="logs" data-id="${esc(t.id)}">展开/收起日志</button>
+        </div>
+        <pre class="logs" style="display:none" data-logs="${esc(t.id)}">${esc((t.logs || []).join('\n'))}</pre>
+      </div>`;
+    }).join('');
+    $('tasks').querySelectorAll('button[data-act]').forEach(btn => {
+      btn.onclick = async () => {
+        const act = btn.dataset.act;
+        if (act === 'cancel') {
+          await getJSON('/api/tasks/' + btn.dataset.id + '/cancel', {method: 'POST'});
+        } else if (act === 'open') {
+          try {
+            await getJSON('/api/open-folder', {method: 'POST', headers: {'Content-Type': 'application/json'},
+              body: JSON.stringify({path: btn.dataset.path, root: btn.dataset.root})});
+          } catch (e) { alert('打开目录失败：' + e.message); }
+        } else if (act === 'logs') {
+          const pre = document.querySelector('pre[data-logs="' + btn.dataset.id + '"]');
+          if (pre) pre.style.display = pre.style.display === 'none' ? 'block' : 'none';
+        }
+      };
+    });
+  } catch (e) {
+    $('tasks').innerHTML = '<div class="empty">任务列表读取失败：' + esc(e.message) + '</div>';
+  }
+}
+
+$('search').oninput = renderCatalog;
+$('platform').onchange = () => loadCatalog();
+$('showComponents').onchange = () => loadCatalog();
+$('refreshBtn').onclick = () => loadCatalog(true);
+$('version').onchange = onVersionChanged;
+$('downloadBtn').onclick = () => submit(false);
+$('installBtn').onclick = () => submit(true);
+$('language').innerHTML = ['zh_CN', 'en_US'].map(l => `<option value="${l}">${l}</option>`).join('');
+
+loadSetup();
+loadCatalog();
+loadTasks();
+setInterval(loadTasks, 1200);
+</script>
+</body>
+</html>

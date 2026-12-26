@@ -14,6 +14,8 @@
 
 # **[中文版本](readme.md)**
 
+> **Windows port (added in this fork)**: the Rust + egui desktop app lives in [`Adobe-Downloader-Rust`](Adobe-Downloader-Rust/README.md) (run `dist/Adobe-Downloader.exe` directly), and the earlier Python implementation lives in [`Adobe-Downloader-Windows`](Adobe-Downloader-Windows/README.md). See [WINDOWS.md](WINDOWS.md) for an overview.
+
 ## Before Use
 
 **⚠️ Only supports macOS 13.0+**

@@ -1,0 +1,20 @@
+{
+  "name": "Adobe Windows 常用套件",
+  "description": "一键安装默认清单；version 填 latest 表示自动选用 Adobe 官方目录中的最新版本。可自行增删条目、指定版本或语言。",
+  "platform": "win64",
+  "language": "zh_CN",
+  "destination": "",
+  "installDir": "C:\\Program Files\\Adobe",
+  "jobs": 4,
+  "products": [
+    {"sapCode": "PHSP", "version": "latest"},
+    {"sapCode": "ILST", "version": "latest"},
+    {"sapCode": "PPRO", "version": "latest"},
+    {"sapCode": "AEFT", "version": "latest"},
+    {"sapCode": "AUDT", "version": "latest"},
+    {"sapCode": "IDSN", "version": "latest"},
+    {"sapCode": "LRCC", "version": "latest"},
+    {"sapCode": "AME", "version": "latest"},
+    {"sapCode": "KBRG", "version": "latest"}
+  ]
+}

@@ -14,6 +14,8 @@
 
 # **[English version](readme-en.md)**
 
+> **Windows 版（本 fork 新增）**：Rust + egui 桌面程序见 [`Adobe-Downloader-Rust`](Adobe-Downloader-Rust/README.md)（`dist/Adobe-Downloader.exe` 可直接运行），早期 Python 实现见 [`Adobe-Downloader-Windows`](Adobe-Downloader-Windows/README.md)，总览见 [WINDOWS.md](WINDOWS.md)。
+
 ## 使用须知
 
 **⚠️仅支持 macOS 13.0+**
